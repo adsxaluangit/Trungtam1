@@ -8,6 +8,12 @@ export default {
       },
       {
         method: 'GET',
+        path: '/students/lookup-by-cccd',
+        handler: 'student.lookupByCccd',
+        config: { auth: false },
+      },
+      {
+        method: 'GET',
         path: '/students/unassigned',
         handler: 'student.findUnassigned',
         config: { auth: false },

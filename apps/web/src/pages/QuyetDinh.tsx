@@ -1556,7 +1556,147 @@ export default function QuyetDinh({ mode }: QuyetDinhProps) {
     }
     const content = await zip.generateAsync({ type: 'blob' });
     saveAs(content, `anh-3x4-${decisionNumber}-${dayjs().format('DDMMYYYY')}.zip`);
-    message.success({ content: `Đã tải ${success} ảnh`, key: 'zip' });
+    message.success({ content: `Đã tải ${success} ảnh 3x4`, key: 'zip' });
+  };
+
+  // ============================================================
+  // Tải ảnh CCCD ZIP của các học viên trong quyết định - xếp theo vần A-Z
+  // ============================================================
+  const taiAnhCccdZip = async (students: StudentDetail[], decisionNumber: string) => {
+    if (!students || students.length === 0) {
+      message.warning('Danh sách học viên đang trống');
+      return;
+    }
+    const JSZip = (await import('jszip')).default;
+    const { saveAs } = await import('file-saver');
+    const zip = new JSZip();
+
+    const sorted = [...students].sort((a, b) => {
+      const getParts = (name: string) => {
+        const parts = (name || '').trim().split(/\s+/);
+        const first = parts.length > 1 ? parts.pop() || '' : parts[0] || '';
+        const last = parts.join(' ');
+        return { first: first.toLowerCase(), last: last.toLowerCase() };
+      };
+      const nameA = getParts(a.fullName || '');
+      const nameB = getParts(b.fullName || '');
+      return (
+        nameA.first.localeCompare(nameB.first, 'vi', { sensitivity: 'base' }) ||
+        nameA.last.localeCompare(nameB.last, 'vi', { sensitivity: 'base' })
+      );
+    });
+
+    message.loading({ content: 'Đang kiểm tra và gom ảnh CCCD của học viên...', key: 'zip-cccd', duration: 0 });
+
+    // Đảm bảo lấy đủ tài liệu CCCD dùng chung theo số CCCD cho từng học viên
+    const studentsWithDocs = await Promise.all(
+      sorted.map(async (st) => {
+        const cccd = (st.cardNumber || st.studentCode || '').trim();
+        let docs = Array.isArray(st.documents) ? [...st.documents] : [];
+        if (cccd && docs.length < 2) {
+          try {
+            const sharedRes = await api<any>(
+              `/student-documents/by-id-number?id_number=${encodeURIComponent(cccd)}`,
+            );
+            const sharedDocs = sharedRes?.data || [];
+            if (Array.isArray(sharedDocs) && sharedDocs.length > 0) {
+              const docMap = new Map<string, any>();
+              [...docs, ...sharedDocs].forEach((doc: any) => {
+                const key = String(doc.url || doc.documentId || doc.id || doc.name);
+                if (key && !docMap.has(key)) docMap.set(key, doc);
+              });
+              docs = Array.from(docMap.values());
+            }
+          } catch {
+            // ignore
+          }
+        }
+        return { student: st, docs };
+      }),
+    );
+
+    const token = localStorage.getItem('edumaster_token');
+    const headers: Record<string, string> = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    let totalFiles = 0;
+    let studentsHasCccd = 0;
+
+    for (let i = 0; i < studentsWithDocs.length; i++) {
+      const { student: s, docs } = studentsWithDocs[i];
+      if (!docs || docs.length === 0) continue;
+
+      const cccd = (s.cardNumber || s.studentCode || '').trim();
+      const safeName =
+        (s.fullName || '')
+          .trim()
+          .replace(/[\\/:*?"<>|]/g, '_')
+          .replace(/\s+/g, '_') || `hocvien_${i + 1}`;
+      const prefix = `${String(i + 1).padStart(2, '0')}_${safeName}${cccd ? `_${cccd}` : ''}`;
+
+      let addedForThisStudent = 0;
+      for (let dIdx = 0; dIdx < docs.length; dIdx++) {
+        const doc = docs[dIdx];
+        const rawUrl = String(doc?.url || '').trim();
+        if (!rawUrl) continue;
+
+        const docTitle = String(doc?.name || `CCCD_${dIdx + 1}`)
+          .trim()
+          .replace(/[\\/:*?"<>|]/g, '_')
+          .replace(/\s+/g, '_');
+
+        try {
+          let blob: Blob;
+          let ext = 'jpg';
+          if (rawUrl.startsWith('data:')) {
+            const mime = rawUrl.match(/data:(.*?);/)?.[1] || 'image/jpeg';
+            ext = mime.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg';
+            const [header, data] = rawUrl.split(',');
+            const mimeType = header.match(/:(.*?);/)?.[1] || 'image/jpeg';
+            const byteChars = atob(data);
+            const byteArr = new Uint8Array(byteChars.length);
+            for (let j = 0; j < byteChars.length; j++) byteArr[j] = byteChars.charCodeAt(j);
+            blob = new Blob([byteArr], { type: mimeType });
+          } else {
+            let absoluteUrl = rawUrl;
+            if (rawUrl.startsWith('/')) absoluteUrl = `${window.location.origin}${rawUrl}`;
+            const fromUrl = rawUrl.split('?')[0].split('.').pop()?.toLowerCase();
+            if (fromUrl && ['jpg', 'jpeg', 'png', 'webp', 'pdf'].includes(fromUrl)) {
+              ext = fromUrl === 'jpeg' ? 'jpg' : fromUrl;
+            }
+            const response = await fetch(absoluteUrl, { headers });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            blob = await response.blob();
+          }
+
+          zip.file(`${prefix}_${docTitle}.${ext}`, blob);
+          totalFiles++;
+          addedForThisStudent++;
+        } catch {
+          // skip failed file
+        }
+      }
+      if (addedForThisStudent > 0) {
+        studentsHasCccd++;
+      }
+    }
+
+    if (totalFiles === 0) {
+      message.warning({
+        content: 'Không tìm thấy ảnh CCCD / hồ sơ đính kèm nào của các học viên trong danh sách này!',
+        key: 'zip-cccd',
+      });
+      return;
+    }
+
+    const safeDecLabel =
+      (decisionNumber || 'QuyetDinh').trim().replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, '_');
+    const content = await zip.generateAsync({ type: 'blob' });
+    saveAs(content, `anh-CCCD-${safeDecLabel}-${dayjs().format('DDMMYYYY')}.zip`);
+    message.success({
+      content: `Đã tải ${totalFiles} file CCCD của ${studentsHasCccd} học viên!`,
+      key: 'zip-cccd',
+    });
   };
 
   // ============================================================
@@ -3556,6 +3696,15 @@ export default function QuyetDinh({ mode }: QuyetDinhProps) {
             <Tag color="blue">{students.length} học viên</Tag>
           </Text>
           <Space>
+            <Tooltip title="Tải ảnh CCCD (Mặt trước / Mặt sau) ZIP">
+              <Button
+                size="small"
+                icon={<IdcardOutlined />}
+                onClick={() => taiAnhCccdZip(students, record.training_course || record.decision_number || '')}
+              >
+                Tải ảnh CCCD
+              </Button>
+            </Tooltip>
             <Tooltip title="Tải ảnh 3x4 ZIP">
               <Button
                 size="small"
@@ -4308,7 +4457,16 @@ export default function QuyetDinh({ mode }: QuyetDinhProps) {
                 <Button
                   size="small"
                   icon={<FileZipOutlined />}
-                  onClick={() => taiAnh3x4(tempStudents, form.getFieldValue('decision_number') || '')}
+                  onClick={() =>
+                    taiAnhCccdZip(
+                      tempStudents,
+                      form.getFieldValue('training_course') ||
+                        form.getFieldValue('decision_number') ||
+                        editingItem?.training_course ||
+                        editingItem?.decision_number ||
+                        '',
+                    )
+                  }
                 >
                   Tải ảnh ZIP
                 </Button>

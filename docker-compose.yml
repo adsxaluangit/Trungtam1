@@ -1,5 +1,5 @@
-services:
-  # ── PostgreSQL ──────────────────────────────────────────────
+﻿services:
+  # â”€â”€ PostgreSQL â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   postgres:
     image: postgres:17-alpine
     container_name: trungtam1_db
@@ -11,14 +11,14 @@ services:
     volumes:
       - trungtam1_pgdata:/var/lib/postgresql/data
     ports:
-      - "5438:5432"
+      - "127.0.0.1:5438:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d trungtam"]
       interval: 10s
       timeout: 5s
       retries: 5
 
-  # ── Strapi Backend ──────────────────────────────────────────
+  # â”€â”€ Strapi Backend â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   strapi:
     image: trungtam1-strapi:latest
     build:
@@ -44,12 +44,12 @@ services:
       - ./uploads:/opt/app/public/uploads
       - ./backups:/opt/app/database
     ports:
-      - "1341:1337"
+      - "127.0.0.1:1341:1337"
     depends_on:
       postgres:
         condition: service_healthy
 
-  # ── React Frontend + Nginx SSL Proxy ────────────────────────
+  # â”€â”€ React Frontend + Nginx SSL Proxy â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   web:
     image: trungtam1-web:latest
     build:
@@ -64,7 +64,7 @@ services:
     depends_on:
       - strapi
 
-  # ── Auto Daily Database Backup (FIFO) ───────────────────────
+  # â”€â”€ Auto Daily Database Backup (FIFO) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   backup:
     image: postgres:17-alpine
     container_name: trungtam1_backup

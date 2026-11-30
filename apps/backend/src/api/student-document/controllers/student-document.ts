@@ -11,9 +11,10 @@ export default factories.createCoreController('api::student-document.student-doc
   async findByIdNumber(ctx) {
     try {
       const { id_number } = ctx.query as any;
+      const cleanId = String(id_number || '').trim();
 
-      if (!id_number) {
-        return ctx.badRequest('Thiếu tham số id_number');
+      if (!cleanId || !/^[0-9A-Za-z]{8,15}$/.test(cleanId)) {
+        return { data: [] };
       }
 
       const knex = strapi.db.connection;
@@ -22,10 +23,10 @@ export default factories.createCoreController('api::student-document.student-doc
         .leftJoin('student_documents_student_lnk as lnk', 'lnk.student_document_id', 'sd.id')
         .leftJoin('students as s', 'lnk.student_id', 's.id')
         .where((builder) => {
-          builder.where('sd.id_number', id_number)
-            .orWhere('s.id_number', id_number)
-            .orWhere('s.student_code', id_number)
-            .orWhere('sd.url', 'like', `%${id_number}%`);
+          builder.where('sd.id_number', cleanId)
+            .orWhere('s.id_number', cleanId)
+            .orWhere('s.student_code', cleanId)
+            .orWhere('sd.url', 'like', `%_${cleanId}_%`);
         })
         .select(
           'sd.id',
@@ -134,8 +135,10 @@ export default factories.createCoreController('api::student-document.student-doc
           try {
             const countDoc = await knex('student_documents').where('url', oldUrl).count('* as cnt').first();
             if (countDoc && Number(countDoc.cnt) <= 1) {
-              const oldFilePath = path.join(process.cwd(), 'public', oldUrl.startsWith('/') ? oldUrl : '/' + oldUrl);
-              if (fs.existsSync(oldFilePath)) {
+              const uploadsRoot = path.resolve(process.cwd(), 'public', 'uploads');
+              const relOldUrl = String(oldUrl).startsWith('/') ? '.' + String(oldUrl) : './' + String(oldUrl);
+              const oldFilePath = path.resolve(process.cwd(), 'public', relOldUrl);
+              if (oldFilePath.startsWith(uploadsRoot + path.sep) && fs.existsSync(oldFilePath)) {
                 fs.unlinkSync(oldFilePath);
               }
             }

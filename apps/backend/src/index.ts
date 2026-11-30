@@ -58,11 +58,11 @@ export default {
                     value: { 
                         ...advancedSettings, 
                         email_confirmation: false, 
-                        allow_register: true, 
+                        allow_register: false, 
                         register_default_role: authenticatedRole.id 
                     } 
                 });
-                console.log(' EduMaster Advanced Settings (UPDATED)');
+                console.log(' EduMaster Advanced Settings (UPDATED: allow_register=false)');
 
                 // 1c. Ensure Local Provider is enabled
                 const grantSettings = await store.get({ key: 'grant' });
@@ -72,57 +72,83 @@ export default {
                     console.log(' EduMaster Local Provider (ENABLED)');
                 }
 
-                // 2. Grant Permissions
+                // 2. Grant Permissions to ALL logged-in roles (Authenticated, Admin, Manager, Teacher)
                 const actionsToGrant = [
                     'api::class-decision.class-decision.find', 'api::class-decision.class-decision.findOne', 'api::class-decision.class-decision.create', 'api::class-decision.class-decision.update', 'api::class-decision.class-decision.delete',
                     'api::training-assignment.training-assignment.find', 'api::training-assignment.training-assignment.findOne', 'api::training-assignment.training-assignment.create', 'api::training-assignment.training-assignment.update', 'api::training-assignment.training-assignment.delete',
                     'api::exam-approval.exam-approval.find', 'api::exam-approval.exam-approval.findOne', 'api::exam-approval.exam-approval.create', 'api::exam-approval.exam-approval.update', 'api::exam-approval.exam-approval.delete',
                     'api::exam-grade.exam-grade.find', 'api::exam-grade.exam-grade.findOne', 'api::exam-grade.exam-grade.create', 'api::exam-grade.exam-grade.update', 'api::exam-grade.exam-grade.delete',
                     'api::student.student.find', 'api::student.student.findOne', 'api::student.student.create', 'api::student.student.update', 'api::student.student.delete',
+                    'api::student-document.student-document.find', 'api::student-document.student-document.findOne', 'api::student-document.student-document.create', 'api::student-document.student-document.update', 'api::student-document.student-document.delete', 'api::student-document.student-document.findByIdNumber', 'api::student-document.student-document.replaceOrCreate',
                     'api::school-class.school-class.find', 'api::school-class.school-class.findOne', 'api::school-class.school-class.create', 'api::school-class.school-class.update', 'api::school-class.school-class.delete',
+                    'api::class-subject.class-subject.find', 'api::class-subject.class-subject.findOne', 'api::class-subject.class-subject.create', 'api::class-subject.class-subject.update', 'api::class-subject.class-subject.delete',
                     'api::subject.subject.find', 'api::subject.subject.findOne', 'api::subject.subject.create', 'api::subject.subject.update', 'api::subject.subject.delete',
                     'api::teacher.teacher.find', 'api::teacher.teacher.findOne', 'api::teacher.teacher.create', 'api::teacher.teacher.update', 'api::teacher.teacher.delete',
+                    'api::teacher-subject.teacher-subject.find', 'api::teacher-subject.teacher-subject.findOne', 'api::teacher-subject.teacher-subject.create', 'api::teacher-subject.teacher-subject.update', 'api::teacher-subject.teacher-subject.delete',
                     'api::classroom.classroom.find', 'api::classroom.classroom.findOne', 'api::classroom.classroom.create', 'api::classroom.classroom.update', 'api::classroom.classroom.delete',
                     'api::nation.nation.find', 'api::nation.nation.findOne', 'api::nation.nation.create', 'api::nation.nation.update', 'api::nation.nation.delete',
                     'api::supplier.supplier.find', 'api::supplier.supplier.findOne', 'api::supplier.supplier.create', 'api::supplier.supplier.update', 'api::supplier.supplier.delete',
                     'api::print-template.print-template.find', 'api::print-template.print-template.findOne', 'api::print-template.print-template.create', 'api::print-template.print-template.update', 'api::print-template.print-template.delete',
                     'api::audit-log.audit-log.find', 'api::audit-log.audit-log.findOne', 'api::audit-log.audit-log.create',
+                    'plugin::upload.content-api.upload', 'plugin::upload.content-api.find', 'plugin::upload.content-api.findOne', 'plugin::upload.content-api.destroy',
                     'plugin::users-permissions.user.me',
                     'plugin::users-permissions.auth.changePassword',
                     'plugin::users-permissions.user.find', 'plugin::users-permissions.user.findOne', 'plugin::users-permissions.user.create', 'plugin::users-permissions.user.update', 'plugin::users-permissions.user.destroy', 'plugin::users-permissions.role.find'
                 ];
 
-                for (const action of actionsToGrant) {
-                   const existing = await strapi.query('plugin::users-permissions.permission').findOne({ where: { role: authenticatedRole.id, action: action } });
-                   if (!existing) {
-                       await strapi.query('plugin::users-permissions.permission').create({ data: { action, role: authenticatedRole.id } });
-                       console.log(` EduMaster Granted ${action}`);
-                   }
-                }
-
-                // 2b. Grant Public role permissions (for registration page - no login required)
-                const publicRole = await strapi.query('plugin::users-permissions.role').findOne({ where: { type: 'public' } });
-                if (publicRole) {
-                    const publicActions = [
-                        'api::school-class.school-class.find',
-                        'api::school-class.school-class.findOne',
-                        'api::student.student.create',
-                        'plugin::users-permissions.auth.callback',
-                        'plugin::users-permissions.auth.connect',
-                        'plugin::users-permissions.auth.forgotPassword',
-                        'plugin::users-permissions.auth.resetPassword',
-                        'plugin::users-permissions.auth.emailConfirmation',
-                        'plugin::users-permissions.user.me',
-                    ];
-                    for (const action of publicActions) {
-                        const existing = await strapi.query('plugin::users-permissions.permission').findOne({ where: { role: publicRole.id, action } });
+                const allRoles = await strapi.query('plugin::users-permissions.role').findMany();
+                const nonPublicRoles = (allRoles || []).filter((r: any) => r.type !== 'public');
+                for (const roleObj of nonPublicRoles) {
+                    for (const action of actionsToGrant) {
+                        const existing = await strapi.query('plugin::users-permissions.permission').findOne({ where: { role: roleObj.id, action: action } });
                         if (!existing) {
-                            await strapi.query('plugin::users-permissions.permission').create({ data: { action, role: publicRole.id } });
-                            console.log(` EduMaster [Public] Granted ${action}`);
+                            await strapi.query('plugin::users-permissions.permission').create({ data: { action, role: roleObj.id } });
                         }
                     }
-                    console.log(' EduMaster Public Role permissions (UPDATED)');
                 }
+
+                // 2b. Strictly lock down Public role permissions (ONLY what /dang-ky and /dang-nhap need)
+                const publicRoles = (allRoles || []).filter((r: any) => r.type === 'public');
+                const publicActionsWhitelist = [
+                    'api::school-class.school-class.find',
+                    'api::school-class.school-class.findOne',
+                    'api::subject.subject.find',
+                    'api::subject.subject.findOne',
+                    'api::student.student.create',
+                    'api::student-document.student-document.create',
+                    'api::student-document.student-document.replaceOrCreate',
+                    'plugin::upload.content-api.upload',
+                    'plugin::users-permissions.auth.callback',
+                    'plugin::users-permissions.auth.connect',
+                    'plugin::users-permissions.user.me',
+                ];
+
+                const knex = strapi.db.connection;
+                for (const pubRole of publicRoles) {
+                    // Remove any permission linked to Public role that is NOT in publicActionsWhitelist
+                    const existingPubPerms = await knex('up_permissions as p')
+                        .join('up_permissions_role_lnk as lnk', 'p.id', 'lnk.permission_id')
+                        .where('lnk.role_id', pubRole.id)
+                        .select('p.id', 'p.action');
+
+                    const toDeleteIds = existingPubPerms
+                        .filter((p: any) => !publicActionsWhitelist.includes(p.action))
+                        .map((p: any) => p.id);
+
+                    if (toDeleteIds.length > 0) {
+                        await knex('up_permissions_role_lnk').whereIn('permission_id', toDeleteIds).delete();
+                        await knex('up_permissions').whereIn('id', toDeleteIds).delete();
+                        console.log(` EduMaster [Public Role ${pubRole.id}] Revoked ${toDeleteIds.length} dangerous public permissions.`);
+                    }
+
+                    for (const action of publicActionsWhitelist) {
+                        const existing = await strapi.query('plugin::users-permissions.permission').findOne({ where: { role: pubRole.id, action } });
+                        if (!existing) {
+                            await strapi.query('plugin::users-permissions.permission').create({ data: { action, role: pubRole.id } });
+                        }
+                    }
+                }
+                console.log(' EduMaster Public Role permissions (LOCKED DOWN & UPDATED)');
 
                 // 3. Create default users only if they do not exist (do not overwrite existing passwords)
                 const usersToSet = [

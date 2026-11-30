@@ -6,10 +6,59 @@ import fs from 'fs';
 import path from 'path';
 import { factories } from '@strapi/strapi'
 
+async function verifyJwtToken(ctx: any, strapi: any): Promise<any | null> {
+  const authHeader = ctx.request?.headers?.['authorization'] || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  if (!token) {
+    ctx.status = 401;
+    ctx.body = { error: { status: 401, message: 'Bạn cần đăng nhập để thực hiện thao tác này.' } };
+    return null;
+  }
+  try {
+    const jwtService = strapi.plugins?.['users-permissions']?.services?.jwt;
+    if (jwtService) {
+      const decoded = await jwtService.verify(token);
+      if (decoded && decoded.id) return decoded;
+    }
+  } catch {
+    // invalid token
+  }
+  ctx.status = 401;
+  ctx.body = { error: { status: 401, message: 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn.' } };
+  return null;
+}
+
+function isSafeExternalUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host === 'postgres' ||
+      host === 'strapi' ||
+      host === 'edumaster_db' ||
+      host === 'trungtam1_db' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export default factories.createCoreController('api::student.student', ({ strapi }) => ({
 
   async processPhoto(ctx) {
+    if (!(await verifyJwtToken(ctx, strapi))) return;
     try {
       let { originalImage, gender } = ctx.request.body;
       if (!originalImage) {
@@ -22,9 +71,10 @@ export default factories.createCoreController('api::student.student', ({ strapi 
         const uploadsMatch = originalImage.match(/(\/uploads\/[^\s?#]+)/);
         if (uploadsMatch) {
           const relPath = decodeURIComponent(uploadsMatch[1]);
-          const publicDir = (strapi as any).dirs?.static?.public || path.join(process.cwd(), 'public');
-          const localFilePath = path.join(publicDir, relPath);
-          if (fs.existsSync(localFilePath)) {
+          const publicDir = path.resolve((strapi as any).dirs?.static?.public || path.join(process.cwd(), 'public'));
+          const uploadsRoot = path.resolve(publicDir, 'uploads');
+          const localFilePath = path.resolve(publicDir, '.' + relPath);
+          if (localFilePath.startsWith(uploadsRoot + path.sep) && fs.existsSync(localFilePath)) {
             const buffer = fs.readFileSync(localFilePath);
             const ext = path.extname(localFilePath).toLowerCase();
             const mimeMap: Record<string, string> = {
@@ -41,6 +91,9 @@ export default factories.createCoreController('api::student.student', ({ strapi 
         }
 
         if (!resolvedFromDisk && (originalImage.startsWith('http://') || originalImage.startsWith('https://'))) {
+          if (!isSafeExternalUrl(originalImage)) {
+            return ctx.badRequest('URL ảnh không hợp lệ hoặc bị từ chối vì lý do bảo mật.');
+          }
           const imgRes = await fetch(originalImage);
           if (!imgRes.ok) {
             return ctx.badRequest(`Không thể tải ảnh gốc từ URL (${imgRes.status})`);
@@ -259,8 +312,9 @@ export default factories.createCoreController('api::student.student', ({ strapi 
   async checkDuplicate(ctx) {
     try {
       const { id_number, class_id, exclude_student_id } = ctx.query as any;
+      const cleanId = String(id_number || '').trim();
 
-      if (!id_number || !class_id) {
+      if (!cleanId || !class_id || !/^[0-9A-Za-z]{8,15}$/.test(cleanId)) {
         return { exists: false, count: 0, students: [] };
       }
 
@@ -270,9 +324,9 @@ export default factories.createCoreController('api::student.student', ({ strapi 
         .join('students_school_class_lnk as lnk', 's.id', 'lnk.student_id')
         .join('classes as cls', 'cls.id', 'lnk.school_class_id')
         .where(function() {
-          this.where('s.id_number', id_number)
-            .orWhere('s.student_code', id_number)
-            .orWhere('s.card_number', id_number);
+          this.where('s.id_number', cleanId)
+            .orWhere('s.student_code', cleanId)
+            .orWhere('s.card_number', cleanId);
         })
         .where('cls.document_id', class_id)
         .select('s.id', 's.document_id as documentId', 's.full_name', 's.id_number', 'cls.name as class_name');
@@ -301,9 +355,34 @@ export default factories.createCoreController('api::student.student', ({ strapi 
     }
   },
 
+  // Endpoint: GET /api/students/lookup-by-cccd?id_number=<12-digit-cccd>
+  // Dùng cho trang Đăng ký công khai (/dang-ky) để tự động điền thông tin khi nhập đúng số CCCD 9-12 số
+  async lookupByCccd(ctx) {
+    try {
+      const cleanId = String((ctx.query as any)?.id_number || '').trim();
+      if (!/^\d{9,12}$/.test(cleanId)) {
+        return { data: [] };
+      }
+      const knex = strapi.db.connection;
+      const row = await knex('students')
+        .where('id_number', cleanId)
+        .whereNotNull('published_at')
+        .orderBy('id', 'desc')
+        .select('full_name', 'dob', 'pob', 'ethnicity', 'address', 'phone', 'gender')
+        .first();
+
+      return {
+        data: row ? [row] : [],
+      };
+    } catch {
+      return { data: [] };
+    }
+  },
+
   // Endpoint: GET /api/students/unassigned
   // Returns paginated students NOT in any OPENING or RECOGNITION decision
   async findUnassigned(ctx) {
+    if (!(await verifyJwtToken(ctx, strapi))) return;
     try {
       // Koa/Strapi parses nested query strings like ?pagination[page]=2&pagination[pageSize]=50
       // into ctx.query.pagination = { page: '2', pageSize: '50' }
@@ -414,6 +493,7 @@ export default factories.createCoreController('api::student.student', ({ strapi 
   // Returns ALL students with minimal fields for dropdowns (no pagination)
   // Performance: loads in batches of 500, returns only needed columns
   async findAllBrief(ctx) {
+    if (!(await verifyJwtToken(ctx, strapi))) return;
     try {
       const knex = strapi.db.connection;
       

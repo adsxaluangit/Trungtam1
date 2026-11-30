@@ -1,5 +1,28 @@
+async function verifyJwtToken(ctx: any): Promise<any | null> {
+  const authHeader = ctx.request?.headers?.['authorization'] || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  if (!token) {
+    ctx.status = 401;
+    ctx.body = { success: false, message: 'Bạn cần đăng nhập để thực hiện thao tác này.' };
+    return null;
+  }
+  try {
+    const jwtService = (strapi as any).plugins?.['users-permissions']?.services?.jwt;
+    if (jwtService) {
+      const decoded = await jwtService.verify(token);
+      if (decoded && decoded.id) return decoded;
+    }
+  } catch {
+    // invalid token
+  }
+  ctx.status = 401;
+  ctx.body = { success: false, message: 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn.' };
+  return null;
+}
+
 export default {
   async getAiConfig(ctx: any) {
+    if (!(await verifyJwtToken(ctx))) return;
     try {
       const knex = (strapi as any).db.connection;
       const hasTable = await knex.schema.hasTable('system_settings');
@@ -63,6 +86,7 @@ export default {
   },
 
   async setAiConfig(ctx: any) {
+    if (!(await verifyJwtToken(ctx))) return;
     try {
       const {
         provider = 'gemini',
@@ -120,6 +144,7 @@ export default {
   },
 
   async testAiConfig(ctx: any) {
+    if (!(await verifyJwtToken(ctx))) return;
     try {
       const body = ctx.request.body || {};
       const knex = (strapi as any).db.connection;

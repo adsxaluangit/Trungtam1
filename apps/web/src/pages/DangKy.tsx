@@ -136,7 +136,7 @@ export default function DangKy() {
     const idNumber = e.target.value?.trim();
     if (!idNumber || idNumber.length < 9) return;
     try {
-      const res = await fetch(`/api/students?filters[id_number][$eq]=${idNumber}&pagination[limit]=1`);
+      const res = await fetch(`/api/students/lookup-by-cccd?id_number=${encodeURIComponent(idNumber)}`);
       const data = await res.json();
       if (data.data?.length > 0) {
         const s = data.data[0];

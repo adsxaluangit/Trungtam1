@@ -384,12 +384,12 @@ export default function HocVienList() {
   const kiemTraQuyTac5Nam = async (idNumber: string, classId: string) => {
     if (!idNumber || !classId) return;
     try {
-      const classRes = await fetch(`/api/school-classes/${classId}`);
-      const classData = await classRes.json();
-      const trainingCourse = classData.data?.training_course || classData.data?.attributes?.training_course;
+      const classData = await api<any>(`/${COLLECTIONS.CLASSES}/${classId}`);
+      const trainingCourse = classData?.data?.training_course || classData?.data?.attributes?.training_course;
 
-      const studRes = await fetch(`/api/students?filters[id_number][$eq]=${idNumber}&populate[school_class]=true`);
-      const studData = await studRes.json();
+      const studData = await api<any>(
+        `/${COLLECTIONS.STUDENTS}?filters[id_number][$eq]=${encodeURIComponent(idNumber)}&populate[school_class]=true`,
+      );
 
       const fiveYearsAgo = dayjs().subtract(5, 'year');
       const conflict = studData.data?.find((s: any) => {
