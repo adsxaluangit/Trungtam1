@@ -364,15 +364,94 @@ export default factories.createCoreController('api::student.student', ({ strapi 
         return { data: [] };
       }
       const knex = strapi.db.connection;
-      const row = await knex('students')
-        .where('id_number', cleanId)
-        .whereNotNull('published_at')
-        .orderBy('id', 'desc')
-        .select('full_name', 'dob', 'pob', 'ethnicity', 'address', 'phone', 'gender')
-        .first();
+      const rows = await knex('students as s')
+        .leftJoin('students_school_class_lnk as lnk', 's.id', 'lnk.student_id')
+        .leftJoin('classes as cls', 'cls.id', 'lnk.school_class_id')
+        .where(function () {
+          this.where('s.id_number', cleanId)
+            .orWhere('s.student_code', cleanId)
+            .orWhere('s.card_number', cleanId);
+        })
+        .whereNotNull('s.published_at')
+        .orderBy('s.id', 'desc')
+        .select(
+          's.id',
+          's.full_name',
+          's.dob',
+          's.pob',
+          's.ethnicity',
+          's.nationality',
+          's.address',
+          's.phone',
+          's.company',
+          's.gender',
+          's.photo',
+          's.class_name',
+          'cls.name as rel_class_name',
+          'cls.code as rel_class_code',
+        );
+
+      if (!rows || rows.length === 0) {
+        return { data: [] };
+      }
+
+      const pickFirst = (field: string) => {
+        for (const r of rows) {
+          if (r[field] && String(r[field]).trim() !== '') return r[field];
+        }
+        return '';
+      };
+
+      const existingClasses = Array.from(
+        new Set(
+          rows
+            .map((r: any) => {
+              const name = (r.rel_class_name || r.class_name || '').trim();
+              if (!name) return '';
+              return r.rel_class_code ? `[${r.rel_class_code}] ${name}` : name;
+            })
+            .filter(Boolean),
+        ),
+      );
+
+      // Lấy tài liệu CCCD Mặt trước / Mặt sau dùng chung theo số CCCD
+      const docRows = await knex('student_documents as sd')
+        .leftJoin('student_documents_student_lnk as lnk', 'lnk.student_document_id', 'sd.id')
+        .leftJoin('students as s', 'lnk.student_id', 's.id')
+        .where((builder: any) => {
+          builder
+            .where('sd.id_number', cleanId)
+            .orWhere('s.id_number', cleanId)
+            .orWhere('s.student_code', cleanId)
+            .orWhere('sd.url', 'like', `%_${cleanId}_%`);
+        })
+        .select('sd.name', 'sd.url', 'sd.type')
+        .orderBy('sd.id', 'desc');
+
+      const docsUnique = new Map<string, any>();
+      for (const d of docRows || []) {
+        if (d.name && d.url && !docsUnique.has(d.name)) {
+          docsUnique.set(d.name, { name: d.name, url: d.url, type: d.type || 'image/jpeg' });
+        }
+      }
+
+      const merged = {
+        full_name: pickFirst('full_name'),
+        dob: pickFirst('dob'),
+        pob: pickFirst('pob'),
+        ethnicity: pickFirst('ethnicity') || 'Kinh',
+        nationality: pickFirst('nationality') || 'Việt Nam',
+        address: pickFirst('address'),
+        phone: pickFirst('phone'),
+        company: pickFirst('company'),
+        gender: pickFirst('gender') || 'Nam',
+        photo: pickFirst('photo') || null,
+        documents: Array.from(docsUnique.values()),
+        existing_classes: existingClasses,
+      };
 
       return {
-        data: row ? [row] : [],
+        data: [merged],
       };
     } catch {
       return { data: [] };

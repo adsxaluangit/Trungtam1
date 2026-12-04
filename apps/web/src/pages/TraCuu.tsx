@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   App,
   Avatar,
   Button,
@@ -18,6 +19,7 @@ import {
   Select,
   Skeleton,
   Space,
+  Switch,
   Tag,
   Typography,
   Upload,
@@ -37,12 +39,20 @@ import {
   UploadOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
 import dayjs from 'dayjs';
-import { api, COLLECTIONS, normalizeStrapiList, uploadFile } from '../api';
+import { api, checkDuplicateStudent, COLLECTIONS, normalizeStrapiList, uploadFile } from '../api';
 import { fmtNgay, PROVINCES_LIST, toIso } from '../constants';
 
 const { Title, Text } = Typography;
+
+const boDauTiengViet = (str: string) =>
+  (str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .trim();
 
 function downloadFile(url: string, fileName: string) {
   if (!url) return;
@@ -80,11 +90,11 @@ interface StudentLookupItem {
   isRecognized?: boolean;
   recognitionDecisions?: any[];
   openingDecisions?: any[];
+  registeredClasses?: { classId?: string; classCode?: string; className: string; isApproved?: boolean }[];
 }
 
 export default function TraCuu() {
   const { message } = App.useApp();
-  const nav = useNavigate();
 
   const [searchTerm, setSearchTerm] = useState('');
   const [loading, setLoading] = useState(false);
@@ -98,9 +108,241 @@ export default function TraCuu() {
   const [savingEdit, setSavingEdit] = useState(false);
   const [editPhoto, setEditPhoto] = useState<string | null>(null);
   const [isCameraOpen, setIsCameraOpen] = useState(false);
+  const [cameraTarget, setCameraTarget] = useState<'edit' | 'register'>('edit');
   const [isProcessingAI, setIsProcessingAI] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  // State Đăng ký thêm lớp ngay tại trang Tra cứu
+  const [regForm] = Form.useForm();
+  const [moRegModal, setMoRegModal] = useState(false);
+  const [savingReg, setSavingReg] = useState(false);
+  const [allClasses, setAllClasses] = useState<any[]>([]);
+  const [loadingClasses, setLoadingClasses] = useState(false);
+  const [regPhoto, setRegPhoto] = useState<string | null>(null);
+  const [regCccdFront, setRegCccdFront] = useState<string | null>(null);
+  const [regCccdBack, setRegCccdBack] = useState<string | null>(null);
+
+  const loadAllClasses = async () => {
+    if (allClasses.length > 0) return allClasses;
+    setLoadingClasses(true);
+    try {
+      const res = await api<any>(
+        `/${COLLECTIONS.CLASSES}?sort=createdAt:desc&pagination[pageSize]=1000&publicationState=preview`,
+      );
+      const list = normalizeStrapiList(res);
+      setAllClasses(list);
+      return list;
+    } catch {
+      return [];
+    } finally {
+      setLoadingClasses(false);
+    }
+  };
+
+  const moDangKyThemLop = async () => {
+    if (!selectedStudent) return;
+    const cccd = (selectedStudent.idNumber || selectedStudent.studentCode || '').trim();
+    setRegPhoto(selectedStudent.photo || null);
+
+    // Lấy ảnh CCCD Mặt trước / Mặt sau từ hồ sơ hiện có
+    let docs = Array.isArray(selectedStudent.documents) ? [...selectedStudent.documents] : [];
+    const findDocUrl = (list: any[], kw: string) =>
+      list.find((d: any) => String(d.name || '').toLowerCase().includes(kw))?.url || null;
+
+    let frontUrl = findDocUrl(docs, 'trước');
+    let backUrl = findDocUrl(docs, 'sau');
+
+    if (cccd && (!frontUrl || !backUrl)) {
+      try {
+        const sharedRes = await api<any>(
+          `/student-documents/by-id-number?id_number=${encodeURIComponent(cccd)}`,
+        );
+        const sharedDocs = sharedRes?.data || [];
+        if (Array.isArray(sharedDocs) && sharedDocs.length > 0) {
+          docs = [...docs, ...sharedDocs];
+          if (!frontUrl) frontUrl = findDocUrl(docs, 'trước');
+          if (!backUrl) backUrl = findDocUrl(docs, 'sau');
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    setRegCccdFront(frontUrl);
+    setRegCccdBack(backUrl);
+
+    regForm.resetFields();
+    regForm.setFieldsValue({
+      fullName: selectedStudent.fullName || '',
+      idNumber: cccd,
+      dob: selectedStudent.dob ? dayjs(selectedStudent.dob) : null,
+      gender: selectedStudent.gender || 'Nam',
+      pob: selectedStudent.pob || undefined,
+      ethnicity: selectedStudent.ethnicity || 'Kinh',
+      nationality: selectedStudent.nationality || 'Việt Nam',
+      phone: selectedStudent.phone || '',
+      company: selectedStudent.company || '',
+      address: selectedStudent.address || '',
+      notes: '',
+      classIds: [],
+      autoApprove: true,
+    });
+
+    setMoRegModal(true);
+    loadAllClasses();
+  };
+
+  const luuDangKyThemLop = async () => {
+    if (!selectedStudent) return;
+    try {
+      const values = await regForm.validateFields();
+      const cccd = (values.idNumber || '').trim();
+      const classIds: string[] = values.classIds || [];
+
+      if (classIds.length === 0) {
+        message.warning('Vui lòng chọn ít nhất 1 lớp học mới để đăng ký!');
+        return;
+      }
+
+      setSavingReg(true);
+
+      // 1. Kiểm tra trùng lặp cho từng lớp được chọn
+      for (const classDocId of classIds) {
+        const cls = allClasses.find(
+          (c: any) =>
+            String(c.documentId) === String(classDocId) ||
+            String(c.id) === String(classDocId) ||
+            String(c.strapiId) === String(classDocId),
+        );
+        const dup = await checkDuplicateStudent(cccd, classDocId);
+        if (dup.exists) {
+          message.error(`Học viên với CCCD ${cccd} đã đăng ký lớp "${cls?.name || classDocId}" rồi!`);
+          setSavingReg(false);
+          return;
+        }
+      }
+
+      // 2. Upload ảnh mới nếu người dùng chụp/tải mới (base64), ngược lại dùng lại URL cũ
+      let photoUrl: string | null = regPhoto;
+      if (regPhoto && regPhoto.startsWith('data:image/')) {
+        const up = await uploadFile(regPhoto, `avatar_${cccd}_${Date.now()}.jpg`);
+        if (up && up.length > 0) photoUrl = up[0].url;
+      }
+
+      let frontUrl: string | null = regCccdFront;
+      if (regCccdFront && regCccdFront.startsWith('data:')) {
+        const up = await uploadFile(regCccdFront, `cccd_truoc_${cccd}_${Date.now()}.jpg`);
+        if (up && up.length > 0) frontUrl = up[0].url;
+      }
+
+      let backUrl: string | null = regCccdBack;
+      if (regCccdBack && regCccdBack.startsWith('data:')) {
+        const up = await uploadFile(regCccdBack, `cccd_sau_${cccd}_${Date.now()}.jpg`);
+        if (up && up.length > 0) backUrl = up[0].url;
+      }
+
+      const fullNameUpper = (values.fullName || '').toUpperCase().trim();
+      const nameParts = fullNameUpper.split(/\s+/);
+      const firstName = nameParts.length > 1 ? nameParts[nameParts.length - 1] : fullNameUpper;
+      const lastName = nameParts.length > 1 ? nameParts.slice(0, -1).join(' ') : '';
+      const dobIso = values.dob ? toIso(values.dob) : selectedStudent.dob || null;
+      const isApproved = values.autoApprove !== false;
+
+      const registeredClassNames: string[] = [];
+
+      // 3. Tạo hồ sơ học viên cho từng lớp mới được chọn
+      for (const classDocId of classIds) {
+        const cls = allClasses.find(
+          (c: any) =>
+            String(c.documentId) === String(classDocId) ||
+            String(c.id) === String(classDocId) ||
+            String(c.strapiId) === String(classDocId),
+        );
+        if (cls?.name) registeredClassNames.push(cls.name);
+        const classNumericId = cls?.strapiId
+          ? Number(cls.strapiId)
+          : !isNaN(Number(classDocId)) && Number(classDocId) > 0
+            ? Number(classDocId)
+            : null;
+
+        const payload: any = {
+          student_code: cccd,
+          id_number: cccd,
+          card_number: cccd,
+          full_name: fullNameUpper,
+          first_name: firstName,
+          last_name: lastName,
+          dob: dobIso,
+          pob: values.pob || '',
+          gender: values.gender || 'Nam',
+          ethnicity: values.ethnicity || 'Kinh',
+          nationality: values.nationality || 'Việt Nam',
+          phone: values.phone || '',
+          address: values.address || '',
+          company: values.company || '',
+          notes: values.notes || '',
+          photo: photoUrl,
+          class_code: cls?.code || '',
+          class_name: cls?.name || '',
+          group: cls?.name || '',
+          is_approved: isApproved,
+          publishedAt: new Date().toISOString(),
+        };
+        if (classNumericId) {
+          payload.school_class = classNumericId;
+        }
+
+        const createdRes = await api<any>(`/${COLLECTIONS.STUDENTS}`, {
+          method: 'POST',
+          body: { data: payload },
+        });
+        const newStudentId = createdRes?.data?.id || createdRes?.data?.strapiId;
+
+        if (frontUrl) {
+          await api('/student-documents/replace-or-create', {
+            method: 'POST',
+            body: {
+              name: 'CCCD Mặt trước',
+              type: 'image/jpeg',
+              url: frontUrl,
+              date: new Date().toLocaleDateString('vi-VN'),
+              student: newStudentId ? Number(newStudentId) : undefined,
+              id_number: cccd,
+            },
+          }).catch(() => {});
+        }
+
+        if (backUrl) {
+          await api('/student-documents/replace-or-create', {
+            method: 'POST',
+            body: {
+              name: 'CCCD Mặt sau',
+              type: 'image/jpeg',
+              url: backUrl,
+              date: new Date().toLocaleDateString('vi-VN'),
+              student: newStudentId ? Number(newStudentId) : undefined,
+              id_number: cccd,
+            },
+          }).catch(() => {});
+        }
+      }
+
+      setMoRegModal(false);
+      message.success(
+        `Đã đăng ký thêm ${registeredClassNames.length} lớp mới cho học viên ${fullNameUpper}: ${registeredClassNames.join(', ')}!`,
+        5,
+      );
+      // Tự động làm mới kết quả tra cứu để hiển thị lớp mới đăng ký
+      await handleSearch();
+    } catch (err: any) {
+      if (!err?.errorFields) {
+        message.error(err?.message || 'Lỗi khi đăng ký thêm lớp mới');
+      }
+    } finally {
+      setSavingReg(false);
+    }
+  };
 
   const moSuaHoSo = () => {
     if (!selectedStudent) return;
@@ -120,7 +362,8 @@ export default function TraCuu() {
     setMoEditModal(true);
   };
 
-  const moCamera = async () => {
+  const moCamera = async (target: 'edit' | 'register' = 'edit') => {
+    setCameraTarget(target);
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       if (window.location.protocol === 'http:' && window.location.hostname !== 'localhost') {
         message.info('Đang chuyển sang kết nối bảo mật HTTPS để sử dụng Camera...');
@@ -170,22 +413,35 @@ export default function TraCuu() {
     if (vw / vh > ratio) { sW = vh * ratio; sX = (vw - sW) / 2; }
     else { sH = vw / ratio; sY = (vh - sH) / 2; }
     ctx.drawImage(video, sX, sY, sW, sH, 0, 0, 900, 1200);
-    setEditPhoto(canvas.toDataURL('image/jpeg', 0.9));
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    if (cameraTarget === 'register') {
+      setRegPhoto(dataUrl);
+    } else {
+      setEditPhoto(dataUrl);
+    }
     dongCamera();
     message.success('Đã chụp ảnh 3x4 thành công!');
   };
 
-  const xuLyAnhAI = async () => {
-    if (!editPhoto) return;
+  const xuLyAnhAI = async (target: 'edit' | 'register' = 'edit') => {
+    const sourcePhoto = target === 'register' ? regPhoto : editPhoto;
+    if (!sourcePhoto) return;
     setIsProcessingAI(true);
     try {
-      const gender = editForm.getFieldValue('gender') || selectedStudent?.gender || 'Nam';
+      const gender =
+        (target === 'register' ? regForm.getFieldValue('gender') : editForm.getFieldValue('gender')) ||
+        selectedStudent?.gender ||
+        'Nam';
       const res = await api<any>('/students/process-photo', {
         method: 'POST',
-        body: { originalImage: editPhoto, gender },
+        body: { originalImage: sourcePhoto, gender },
       });
       if (res?.processedImage) {
-        setEditPhoto(res.processedImage);
+        if (target === 'register') {
+          setRegPhoto(res.processedImage);
+        } else {
+          setEditPhoto(res.processedImage);
+        }
         message.success('Đã xử lý ảnh AI thành công!');
       } else {
         throw new Error('Không nhận được ảnh kết quả từ AI');
@@ -474,9 +730,14 @@ export default function TraCuu() {
         );
 
         const cls = s.school_class?.data || s.school_class || {};
+        const clsId = String(cls.documentId || cls.id || '');
+        const clsCode = String(cls.code || s.class_code || '').trim();
         const clsName = cls.name || s.class_name || defaultClassName || '';
         const rawDocs = s.documents?.data || s.documents || [];
         const photoVal = typeof s.photo === 'string' ? s.photo : s.photo?.url || '';
+        const regClassEntry = clsName
+          ? [{ classId: clsId, classCode: clsCode, className: clsName, isApproved: s.is_approved === true }]
+          : [];
 
         const existing = groupedMap.get(groupKey);
         if (!existing) {
@@ -501,17 +762,29 @@ export default function TraCuu() {
             isRecognized: uniqueRec.length > 0,
             recognitionDecisions: uniqueRec,
             openingDecisions: uniqueOpen,
+            registeredClasses: regClassEntry,
           });
         } else {
           // Bổ sung tên lớp nếu học viên học nhiều lớp
           if (clsName && !existing.className.includes(clsName)) {
             existing.className = existing.className === '---' ? clsName : `${existing.className} • ${clsName}`;
           }
+          if (clsName) {
+            const curList = existing.registeredClasses || [];
+            if (!curList.some((rc) => rc.className === clsName)) {
+              existing.registeredClasses = [
+                ...curList,
+                { classId: clsId, classCode: clsCode, className: clsName, isApproved: s.is_approved === true },
+              ];
+            }
+          }
           if (!existing.photo && photoVal) existing.photo = photoVal;
           if (!existing.phone && s.phone) existing.phone = s.phone;
           if (!existing.address && s.address) existing.address = s.address;
           if (!existing.pob && s.pob) existing.pob = s.pob;
           if (!existing.company && s.company) existing.company = s.company;
+          if (!existing.ethnicity && s.ethnicity) existing.ethnicity = s.ethnicity;
+          if (!existing.nationality && s.nationality) existing.nationality = s.nationality;
 
           if (Array.isArray(rawDocs) && rawDocs.length > 0) {
             const docMap = new Map<string, any>();
@@ -734,7 +1007,7 @@ export default function TraCuu() {
                     <Button
                       type="primary"
                       icon={<PlusCircleOutlined />}
-                      onClick={() => nav(`/dang-ky?cccd=${selectedStudent.idNumber}`)}
+                      onClick={moDangKyThemLop}
                     >
                       Đăng ký thêm lớp
                     </Button>
@@ -1020,7 +1293,7 @@ export default function TraCuu() {
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
                 <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8 }}>Ảnh thẻ 3x4</div>
                 <div
-                  onClick={moCamera}
+                  onClick={() => moCamera('edit')}
                   style={{
                     width: 140,
                     height: 186,
@@ -1045,7 +1318,7 @@ export default function TraCuu() {
                 </div>
 
                 <Space direction="vertical" style={{ width: '100%', maxWidth: 165, marginTop: 12 }} size={8}>
-                  <Button type="primary" ghost size="small" icon={<CameraOutlined />} onClick={moCamera} block>
+                  <Button type="primary" ghost size="small" icon={<CameraOutlined />} onClick={() => moCamera('edit')} block>
                     Chụp ảnh 3x4
                   </Button>
                   <Upload
@@ -1066,7 +1339,7 @@ export default function TraCuu() {
                     <Button
                       size="small"
                       loading={isProcessingAI}
-                      onClick={xuLyAnhAI}
+                      onClick={() => xuLyAnhAI('edit')}
                       block
                       style={{
                         background: 'linear-gradient(90deg, #faf5ff 0%, #fdf4ff 100%)',
@@ -1099,6 +1372,404 @@ export default function TraCuu() {
             </Col>
           </Row>
         </Form>
+      </Modal>
+
+      {/* Modal Đăng ký thêm lớp mới cho học viên (hiển thị đầy đủ thông tin học viên đã học tại trường) */}
+      <Modal
+        title={
+          <Space>
+            <PlusCircleOutlined style={{ color: '#1677ff' }} />
+            <span>Đăng ký thêm lớp mới cho học viên: {selectedStudent?.fullName || ''}</span>
+          </Space>
+        }
+        open={moRegModal}
+        onCancel={() => {
+          dongCamera();
+          setMoRegModal(false);
+        }}
+        onOk={luuDangKyThemLop}
+        confirmLoading={savingReg}
+        okText="Xác nhận đăng ký lớp mới"
+        cancelText="Đóng"
+        width={960}
+        forceRender
+      >
+        {selectedStudent && (() => {
+          // Tổng hợp danh sách các lớp học viên đã học / đã tốt nghiệp / đã đăng ký
+          const studiedMap = new Map<string, { name: string; status: string; color: string }>();
+          (selectedStudent.recognitionDecisions || []).forEach((rd) => {
+            const name = (rd.className || '').trim();
+            if (name && name !== '---') {
+              studiedMap.set(name.toLowerCase(), {
+                name: `${name}${rd.trainingCourse && rd.trainingCourse !== '---' ? ` (${rd.trainingCourse})` : ''}`,
+                status: 'Đã tốt nghiệp',
+                color: 'success',
+              });
+            }
+          });
+          (selectedStudent.openingDecisions || []).forEach((od) => {
+            const name = (od.className || '').trim();
+            if (name && name !== '---' && !studiedMap.has(name.toLowerCase())) {
+              studiedMap.set(name.toLowerCase(), {
+                name: `${name}${od.trainingCourse && od.trainingCourse !== '---' ? ` (${od.trainingCourse})` : ''}`,
+                status: 'Đã có QĐ Mở lớp',
+                color: 'processing',
+              });
+            }
+          });
+          (selectedStudent.registeredClasses || []).forEach((rc) => {
+            const name = (rc.className || '').trim();
+            if (name && name !== '---' && !studiedMap.has(name.toLowerCase())) {
+              studiedMap.set(name.toLowerCase(), {
+                name: rc.classCode ? `[${rc.classCode}] ${name}` : name,
+                status: rc.isApproved ? 'Đã duyệt ĐK' : 'Chờ duyệt ĐK',
+                color: rc.isApproved ? 'cyan' : 'warning',
+              });
+            }
+          });
+          const studiedList = Array.from(studiedMap.values());
+          const studiedNameSet = new Set(Array.from(studiedMap.keys()));
+
+          return (
+            <div style={{ marginTop: 8 }}>
+              {studiedList.length > 0 && (
+                <Alert
+                  type="info"
+                  showIcon
+                  style={{ marginBottom: 16 }}
+                  message={
+                    <b>
+                      Các lớp học viên đã học / đã đăng ký tại trường ({studiedList.length} lớp):
+                    </b>
+                  }
+                  description={
+                    <Space size={[6, 6]} wrap style={{ marginTop: 6 }}>
+                      {studiedList.map((item, idx) => (
+                        <Tag key={idx} color={item.color} style={{ margin: 0 }}>
+                          {item.name} — <b>{item.status}</b>
+                        </Tag>
+                      ))}
+                    </Space>
+                  }
+                />
+              )}
+
+              <Form form={regForm} layout="vertical">
+                <Card
+                  size="small"
+                  title={<Text strong style={{ color: '#1677ff' }}>1. Chọn lớp học mới cần đăng ký</Text>}
+                  style={{ marginBottom: 16, background: '#f8fafc', borderColor: '#bfdbfe' }}
+                >
+                  <Row gutter={16} align="middle">
+                    <Col xs={24} md={16}>
+                      <Form.Item
+                        name="classIds"
+                        label="Chọn lớp học mới (Có thể chọn nhiều lớp — tìm theo Mã lớp hoặc Tên lớp)"
+                        rules={[{ required: true, message: 'Vui lòng chọn ít nhất 1 lớp học mới!' }]}
+                        style={{ marginBottom: 8 }}
+                      >
+                        <Select
+                          mode="multiple"
+                          showSearch
+                          allowClear
+                          loading={loadingClasses}
+                          placeholder="Gõ Mã lớp học hoặc Tên lớp học để tìm và chọn..."
+                          popupMatchSelectWidth={false}
+                          filterOption={(input, option: any) => {
+                            const rawKw = (input || '').toLowerCase().trim();
+                            const kwNoAccent = boDauTiengViet(input || '');
+                            const codeStr = String(option?.code || '').toLowerCase();
+                            const nameStr = String(option?.name || '').toLowerCase();
+                            return (
+                              codeStr.includes(rawKw) ||
+                              nameStr.includes(rawKw) ||
+                              boDauTiengViet(option?.code || '').includes(kwNoAccent) ||
+                              boDauTiengViet(option?.name || '').includes(kwNoAccent)
+                            );
+                          }}
+                          options={allClasses.map((c: any) => {
+                            const clsName = String(c.name || '').trim();
+                            const alreadyStudied = studiedNameSet.has(clsName.toLowerCase());
+                            return {
+                              value: c.documentId || c.id,
+                              label: `${c.code ? `[${c.code}] ` : ''}${clsName}${alreadyStudied ? ' (Đã học/ĐK)' : ''}`,
+                              code: c.code || '',
+                              name: clsName,
+                              alreadyStudied,
+                            };
+                          })}
+                          optionRender={(oriOption) => {
+                            const data = oriOption.data as any;
+                            return (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                {data.code && <Tag color="blue" style={{ margin: 0 }}>{data.code}</Tag>}
+                                <span>{data.name}</span>
+                                {data.alreadyStudied && (
+                                  <Tag color="orange" style={{ margin: 0 }}>Đã học / Đã ĐK</Tag>
+                                )}
+                              </div>
+                            );
+                          }}
+                        />
+                      </Form.Item>
+                    </Col>
+                    <Col xs={24} md={8}>
+                      <Form.Item
+                        name="autoApprove"
+                        label="Trạng thái hồ sơ đăng ký"
+                        valuePropName="checked"
+                        style={{ marginBottom: 8 }}
+                      >
+                        <Switch checkedChildren="Duyệt ngay" unCheckedChildren="Chờ duyệt" />
+                      </Form.Item>
+                    </Col>
+                  </Row>
+                  <Form.Item name="notes" label="Ghi chú đăng ký lớp mới (nếu có)" style={{ marginBottom: 0 }}>
+                    <Input placeholder="Nhập ghi chú riêng cho đợt đăng ký mới (nếu có)..." />
+                  </Form.Item>
+                </Card>
+
+                <Card
+                  size="small"
+                  title={<Text strong style={{ color: '#0f172a' }}>2. Thông tin hồ sơ học viên đã lưu tại trường (Tự động điền sẵn — có thể kiểm tra / bổ sung)</Text>}
+                >
+                  <Row gutter={20}>
+                    <Col xs={24} md={16}>
+                      <Row gutter={12}>
+                        <Col xs={24} md={12}>
+                          <Form.Item
+                            name="fullName"
+                            label="Họ và tên"
+                            rules={[{ required: true, message: 'Vui lòng nhập họ và tên' }]}
+                          >
+                            <Input style={{ textTransform: 'uppercase', fontWeight: 600 }} />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} md={12}>
+                          <Form.Item
+                            name="idNumber"
+                            label="Số CCCD / CMND"
+                            rules={[{ required: true, message: 'Vui lòng nhập số CCCD' }]}
+                          >
+                            <Input maxLength={12} />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+                      <Row gutter={12}>
+                        <Col xs={24} md={8}>
+                          <Form.Item name="dob" label="Ngày sinh">
+                            <DatePicker format="DD/MM/YYYY" style={{ width: '100%' }} />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} md={8}>
+                          <Form.Item name="gender" label="Giới tính">
+                            <Radio.Group>
+                              <Radio value="Nam">Nam</Radio>
+                              <Radio value="Nữ">Nữ</Radio>
+                            </Radio.Group>
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} md={8}>
+                          <Form.Item name="pob" label="Nơi sinh (Tỉnh/TP)">
+                            <Select
+                              showSearch
+                              allowClear
+                              options={PROVINCES_LIST.map((p) => ({ value: p, label: p }))}
+                            />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+                      <Row gutter={12}>
+                        <Col xs={24} md={8}>
+                          <Form.Item name="ethnicity" label="Dân tộc">
+                            <Input />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} md={8}>
+                          <Form.Item name="nationality" label="Quốc tịch">
+                            <Input />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} md={8}>
+                          <Form.Item name="phone" label="Số điện thoại">
+                            <Input />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+                      <Row gutter={12}>
+                        <Col xs={24} md={12}>
+                          <Form.Item name="address" label="Địa chỉ thường trú">
+                            <Input />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} md={12}>
+                          <Form.Item name="company" label="Cơ quan / Đơn vị công tác">
+                            <Input />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+
+                      {/* Ảnh CCCD 2 mặt kế thừa từ hồ sơ cũ */}
+                      <Row gutter={12} style={{ marginTop: 4 }}>
+                        <Col xs={24} sm={12}>
+                          <Card size="small" title="CCCD Mặt trước" styles={{ body: { textAlign: 'center', padding: 8 } }}>
+                            {regCccdFront ? (
+                              <div>
+                                <Image
+                                  src={regCccdFront}
+                                  height={82}
+                                  style={{ objectFit: 'cover', borderRadius: 4, border: '1px solid #e5e7eb' }}
+                                />
+                                <div style={{ marginTop: 6 }}>
+                                  <Space size={4}>
+                                    <Upload
+                                      showUploadList={false}
+                                      accept="image/*"
+                                      beforeUpload={(f) => {
+                                        const r = new FileReader();
+                                        r.onload = (e) => setRegCccdFront(e.target?.result as string);
+                                        r.readAsDataURL(f);
+                                        return false;
+                                      }}
+                                    >
+                                      <Button size="small" icon={<UploadOutlined />}>Đổi ảnh</Button>
+                                    </Upload>
+                                    <Button size="small" danger icon={<DeleteOutlined />} onClick={() => setRegCccdFront(null)} />
+                                  </Space>
+                                </div>
+                              </div>
+                            ) : (
+                              <Upload
+                                showUploadList={false}
+                                accept="image/*"
+                                beforeUpload={(f) => {
+                                  const r = new FileReader();
+                                  r.onload = (e) => setRegCccdFront(e.target?.result as string);
+                                  r.readAsDataURL(f);
+                                  return false;
+                                }}
+                              >
+                                <Button size="small" icon={<IdcardOutlined />}>Tải mặt trước</Button>
+                              </Upload>
+                            )}
+                          </Card>
+                        </Col>
+                        <Col xs={24} sm={12}>
+                          <Card size="small" title="CCCD Mặt sau" styles={{ body: { textAlign: 'center', padding: 8 } }}>
+                            {regCccdBack ? (
+                              <div>
+                                <Image
+                                  src={regCccdBack}
+                                  height={82}
+                                  style={{ objectFit: 'cover', borderRadius: 4, border: '1px solid #e5e7eb' }}
+                                />
+                                <div style={{ marginTop: 6 }}>
+                                  <Space size={4}>
+                                    <Upload
+                                      showUploadList={false}
+                                      accept="image/*"
+                                      beforeUpload={(f) => {
+                                        const r = new FileReader();
+                                        r.onload = (e) => setRegCccdBack(e.target?.result as string);
+                                        r.readAsDataURL(f);
+                                        return false;
+                                      }}
+                                    >
+                                      <Button size="small" icon={<UploadOutlined />}>Đổi ảnh</Button>
+                                    </Upload>
+                                    <Button size="small" danger icon={<DeleteOutlined />} onClick={() => setRegCccdBack(null)} />
+                                  </Space>
+                                </div>
+                              </div>
+                            ) : (
+                              <Upload
+                                showUploadList={false}
+                                accept="image/*"
+                                beforeUpload={(f) => {
+                                  const r = new FileReader();
+                                  r.onload = (e) => setRegCccdBack(e.target?.result as string);
+                                  r.readAsDataURL(f);
+                                  return false;
+                                }}
+                              >
+                                <Button size="small" icon={<IdcardOutlined />}>Tải mặt sau</Button>
+                              </Upload>
+                            )}
+                          </Card>
+                        </Col>
+                      </Row>
+                    </Col>
+
+                    <Col xs={24} md={8}>
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                        <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8 }}>Ảnh thẻ 3x4 (kế thừa từ hồ sơ cũ)</div>
+                        <div
+                          onClick={() => moCamera('register')}
+                          style={{
+                            width: 140,
+                            height: 186,
+                            border: '2px solid #cbd5e1',
+                            borderRadius: 6,
+                            overflow: 'hidden',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            background: '#f8fafc',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {regPhoto ? (
+                            <img src={regPhoto} alt="3x4" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                          ) : (
+                            <div style={{ textAlign: 'center', color: '#94a3b8' }}>
+                              <UserOutlined style={{ fontSize: 40 }} />
+                              <div style={{ fontSize: 11, marginTop: 4 }}>Chưa có ảnh</div>
+                            </div>
+                          )}
+                        </div>
+                        <Space direction="vertical" style={{ width: '100%', maxWidth: 170, marginTop: 12 }} size={8}>
+                          <Button type="primary" ghost size="small" icon={<CameraOutlined />} onClick={() => moCamera('register')} block>
+                            Chụp ảnh 3x4 mới
+                          </Button>
+                          <Upload
+                            showUploadList={false}
+                            accept="image/*"
+                            beforeUpload={(f) => {
+                              const r = new FileReader();
+                              r.onload = (e) => setRegPhoto(e.target?.result as string);
+                              r.readAsDataURL(f);
+                              return false;
+                            }}
+                          >
+                            <Button size="small" icon={<UploadOutlined />} block style={{ width: '100%' }}>
+                              Tải ảnh 3x4 lên
+                            </Button>
+                          </Upload>
+                          {regPhoto && (
+                            <Button
+                              size="small"
+                              loading={isProcessingAI}
+                              onClick={() => xuLyAnhAI('register')}
+                              block
+                              style={{
+                                background: 'linear-gradient(90deg, #faf5ff 0%, #fdf4ff 100%)',
+                                borderColor: '#e9d5ff',
+                                color: '#9333ea',
+                                fontWeight: 600,
+                              }}
+                            >
+                              ✨ {isProcessingAI ? 'Đang xử lý AI...' : 'Xử lý AI (Thay đồ)'}
+                            </Button>
+                          )}
+                        </Space>
+                      </div>
+                    </Col>
+                  </Row>
+                </Card>
+              </Form>
+            </div>
+          );
+        })()}
       </Modal>
 
       {/* Modal Camera 3x4 */}

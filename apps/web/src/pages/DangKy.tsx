@@ -1,6 +1,8 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import React from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
+  Alert,
   App,
   Button,
   Card,
@@ -50,12 +52,14 @@ const boDauTiengViet = (str: string) =>
 export default function DangKy() {
   const { message } = App.useApp();
   const [form] = Form.useForm();
+  const [searchParams] = useSearchParams();
   const screens = Grid.useBreakpoint();
   const isMobile = !screens.md;
 
   const [dangGui, setDangGui] = useState(false);
   const [thanhCong, setThanhCong] = useState(false);
   const [thongTinDangKy, setThongTinDangKy] = useState<{ hoTen: string; lop: string; soCccd: string } | null>(null);
+  const [existingClassesInfo, setExistingClassesInfo] = useState<string[]>([]);
 
   // Modal chọn lớp học (chống trượt màn hình trên Mobile & hỗ trợ tìm kiếm Mã lớp)
   const [moChonLopModal, setMoChonLopModal] = useState(false);
@@ -131,9 +135,9 @@ export default function DangKy() {
     return false; // Chặn antd tự upload
   };
 
-  // Auto-fill form khi nhập CCCD đã tồn tại
-  const onCCCDBlur = async (e: React.FocusEvent<HTMLInputElement>) => {
-    const idNumber = e.target.value?.trim();
+  // Auto-fill form khi nhập CCCD đã tồn tại (hoặc mở từ ?cccd=...)
+  const traCuuVaDienThongTinTheoCCCD = async (rawIdNumber: string) => {
+    const idNumber = (rawIdNumber || '').trim();
     if (!idNumber || idNumber.length < 9) return;
     try {
       const res = await fetch(`/api/students/lookup-by-cccd?id_number=${encodeURIComponent(idNumber)}`);
@@ -142,19 +146,47 @@ export default function DangKy() {
         const s = data.data[0];
         const attrs = s.attributes || s;
         form.setFieldsValue({
-          fullName: attrs.full_name,
+          idNumber,
+          fullName: attrs.full_name || undefined,
           dob: attrs.dob ? dayjs(attrs.dob) : undefined,
-          pob: attrs.pob,
-          ethnicity: attrs.ethnicity,
-          address: attrs.address,
-          phone: attrs.phone,
-          gender: attrs.gender,
+          pob: attrs.pob || undefined,
+          ethnicity: attrs.ethnicity || 'Kinh',
+          nationality: attrs.nationality || 'Việt Nam',
+          address: attrs.address || undefined,
+          phone: attrs.phone || undefined,
+          company: attrs.company || undefined,
+          gender: attrs.gender || 'Nam',
         });
-        message.info('Đã tìm thấy thông tin học viên, tự động điền vào form');
+        if (attrs.photo) {
+          setAnh3x4(attrs.photo);
+        }
+        const docs = Array.isArray(attrs.documents) ? attrs.documents : [];
+        const frontDoc = docs.find((d: any) => String(d.name || '').toLowerCase().includes('trước'));
+        const backDoc = docs.find((d: any) => String(d.name || '').toLowerCase().includes('sau'));
+        if (frontDoc?.url) setAnhCccdTruoc(frontDoc.url);
+        if (backDoc?.url) setAnhCccdSau(backDoc.url);
+        if (Array.isArray(attrs.existing_classes)) {
+          setExistingClassesInfo(attrs.existing_classes);
+        }
+        message.info('Đã tìm thấy thông tin học viên đã học tại trường và tự động điền đầy đủ vào phiếu!');
       }
     } catch {
       // silent
     }
+  };
+
+  useEffect(() => {
+    const cccdParam = searchParams.get('cccd')?.trim();
+    if (cccdParam && cccdParam.length >= 9) {
+      form.setFieldValue('idNumber', cccdParam);
+      traCuuVaDienThongTinTheoCCCD(cccdParam);
+    }
+  }, [searchParams]);
+
+  const onCCCDBlur = async (e: React.FocusEvent<HTMLInputElement>) => {
+    const idNumber = e.target.value?.trim();
+    if (!idNumber || idNumber.length < 9) return;
+    await traCuuVaDienThongTinTheoCCCD(idNumber);
   };
 
   const onFinish = async (values: any) => {
@@ -182,23 +214,35 @@ export default function DangKy() {
         }
       }
 
-      // 2. Upload file nếu có
+      // 2. Upload file nếu là ảnh mới (base64), giữ nguyên nếu đã là URL từ hồ sơ cũ
       let photoUrl: string | null = null;
       if (anh3x4) {
-        const up = await uploadFile(anh3x4, `avatar_${cccd}_${Date.now()}.jpg`);
-        if (up && up.length > 0) photoUrl = up[0].url;
+        if (anh3x4.startsWith('data:')) {
+          const up = await uploadFile(anh3x4, `avatar_${cccd}_${Date.now()}.jpg`);
+          if (up && up.length > 0) photoUrl = up[0].url;
+        } else {
+          photoUrl = anh3x4;
+        }
       }
 
       let cccdTruocUrl: string | null = null;
       if (anhCccdTruoc) {
-        const up = await uploadFile(anhCccdTruoc, `cccd_truoc_${cccd}_${Date.now()}.jpg`);
-        if (up && up.length > 0) cccdTruocUrl = up[0].url;
+        if (anhCccdTruoc.startsWith('data:')) {
+          const up = await uploadFile(anhCccdTruoc, `cccd_truoc_${cccd}_${Date.now()}.jpg`);
+          if (up && up.length > 0) cccdTruocUrl = up[0].url;
+        } else {
+          cccdTruocUrl = anhCccdTruoc;
+        }
       }
 
       let cccdSauUrl: string | null = null;
       if (anhCccdSau) {
-        const up = await uploadFile(anhCccdSau, `cccd_sau_${cccd}_${Date.now()}.jpg`);
-        if (up && up.length > 0) cccdSauUrl = up[0].url;
+        if (anhCccdSau.startsWith('data:')) {
+          const up = await uploadFile(anhCccdSau, `cccd_sau_${cccd}_${Date.now()}.jpg`);
+          if (up && up.length > 0) cccdSauUrl = up[0].url;
+        } else {
+          cccdSauUrl = anhCccdSau;
+        }
       }
 
       const nameParts = values.fullName.trim().split(/\s+/);
@@ -307,6 +351,7 @@ export default function DangKy() {
     setAnh3x4(null);
     setAnhCccdTruoc(null);
     setAnhCccdSau(null);
+    setExistingClassesInfo([]);
     setThanhCong(false);
   };
 
@@ -594,6 +639,23 @@ export default function DangKy() {
             <Title level={5} style={{ color: '#1677ff', borderBottom: '1px solid #f0f0f0', paddingBottom: 8, marginTop: 24 }}>
               2. Lớp học đăng ký
             </Title>
+            {existingClassesInfo.length > 0 && (
+              <Alert
+                type="info"
+                showIcon
+                style={{ marginBottom: 14 }}
+                message={<b>Các lớp học viên đã học / đã đăng ký tại trường ({existingClassesInfo.length} lớp):</b>}
+                description={
+                  <Space size={[6, 6]} wrap style={{ marginTop: 4 }}>
+                    {existingClassesInfo.map((clsLabel, idx) => (
+                      <Tag key={idx} color="blue" style={{ margin: 0 }}>
+                        {clsLabel}
+                      </Tag>
+                    ))}
+                  </Space>
+                }
+              />
+            )}
             <Form.Item
               name="classIds"
               label="Chọn lớp học (Có thể chọn nhiều lớp - Tìm theo Mã lớp hoặc Tên lớp):"
