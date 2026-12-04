@@ -147,6 +147,8 @@ export default function PhanCong() {
 
   // Print modal
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
+  const [printOrientation, setPrintOrientation] = useState<'portrait' | 'landscape'>('portrait');
+  const [printRowsPerPage, setPrintRowsPerPage] = useState<number>(0);
 
   useEffect(() => {
     loadInitialData();
@@ -903,6 +905,293 @@ export default function PhanCong() {
     printWindow.document.close();
   };
 
+  const handlePrintSchedule = () => {
+    if (!selectedDecision || assignmentRows.length === 0) {
+      message.warning('Chưa có lịch phân công để in.');
+      return;
+    }
+
+    const escapeHtml = (val: any) =>
+      String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+    const className = escapeHtml(selectedDecision?.className || '');
+    const trainingCourse = escapeHtml(selectedDecision?.trainingCourse || '');
+    const decisionNumber = escapeHtml(selectedDecision?.decision_number || '');
+    const signedDate = escapeHtml(fmtNgay(selectedDecision?.signed_date));
+    const todayDay = dayjs().format('DD');
+    const todayMonth = dayjs().format('MM');
+    const todayYear = dayjs().format('YYYY');
+
+    const tableHeaderHtml = `
+      <thead>
+        <tr>
+          <th style="width: 6%;">STT</th>
+          <th style="width: 13%;">Ngày học</th>
+          <th style="width: 9%;">Ca học</th>
+          <th style="width: 34%;">Môn học</th>
+          <th style="width: 23%;">Giảng viên</th>
+          <th style="width: 15%;">Ghi chú</th>
+        </tr>
+      </thead>`;
+
+    const buildRowHtml = (r: DetailedAssignmentRow, idx: number) => `
+      <tr>
+        <td class="c">${idx + 1}</td>
+        <td class="c nowrap">${escapeHtml(fmtNgay(r.date))}</td>
+        <td class="c nowrap">${escapeHtml(r.shift)}</td>
+        <td>${escapeHtml(r.subjectName)}</td>
+        <td class="b">${escapeHtml(r.teacherName || '---')}</td>
+        <td>${escapeHtml(r.notes || '')}</td>
+      </tr>`;
+
+    const mainHeaderHtml = `
+      <div class="doc-header">
+        <h3>LỊCH PHÂN CÔNG GIẢNG DẠY</h3>
+        <p class="sub-main">Lớp: ${className}${trainingCourse ? ` - Khóa: ${trainingCourse}` : ''}</p>
+        <p class="sub-italic">Theo Quyết định số: ${decisionNumber} ký ngày ${signedDate}</p>
+      </div>`;
+
+    const signatureHtml = `
+      <div class="signature-block">
+        <div class="sig-col">
+          <p class="sig-title">NGƯỜI LẬP BIỂU</p>
+          <div class="sig-space"></div>
+          <p class="sig-note">(Ký và ghi rõ họ tên)</p>
+        </div>
+        <div class="sig-col">
+          <p class="sig-date">Hải Phòng, ngày ${todayDay} tháng ${todayMonth} năm ${todayYear}</p>
+          <p class="sig-title">PHÒNG ĐÀO TẠO</p>
+          <div class="sig-space"></div>
+          <p class="sig-note">(Ký và đóng dấu)</p>
+        </div>
+      </div>`;
+
+    let bodyContentHtml = '';
+
+    if (printRowsPerPage > 0) {
+      const totalPages = Math.ceil(assignmentRows.length / printRowsPerPage);
+      for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
+        const start = pageIdx * printRowsPerPage;
+        const chunk = assignmentRows.slice(start, start + printRowsPerPage);
+        const isFirst = pageIdx === 0;
+        const isLast = pageIdx === totalPages - 1;
+
+        const pageHeader = isFirst
+          ? mainHeaderHtml
+          : `<div class="cont-header">
+               <span><strong>LỊCH PHÂN CÔNG GIẢNG DẠY</strong> (Tiếp theo) — Lớp: ${className}${trainingCourse ? ` (${trainingCourse})` : ''}</span>
+               <span>Trang ${pageIdx + 1}/${totalPages}</span>
+             </div>`;
+
+        bodyContentHtml += `
+          <div class="print-page ${!isLast ? 'page-break' : ''}">
+            ${pageHeader}
+            <table class="schedule-table">
+              ${tableHeaderHtml}
+              <tbody>
+                ${chunk.map((r, i) => buildRowHtml(r, start + i)).join('')}
+              </tbody>
+            </table>
+            ${isLast ? signatureHtml : ''}
+            <div class="page-footer">Trang ${pageIdx + 1} / ${totalPages}</div>
+          </div>`;
+      }
+    } else {
+      bodyContentHtml = `
+        <div class="print-flow">
+          ${mainHeaderHtml}
+          <table class="schedule-table">
+            ${tableHeaderHtml}
+            <tbody>
+              ${assignmentRows.map((r, idx) => buildRowHtml(r, idx)).join('')}
+            </tbody>
+          </table>
+          ${signatureHtml}
+        </div>`;
+    }
+
+    const printWindow = window.open('', '_blank');
+    if (!printWindow) {
+      message.warning('Trình duyệt đang chặn cửa sổ in (Popup). Vui lòng cho phép mở cửa sổ bật lên rồi thử lại.');
+      return;
+    }
+
+    const html = `<!DOCTYPE html>
+      <html lang="vi">
+      <head>
+        <meta charset="UTF-8" />
+        <title>Lịch giảng dạy - ${className}</title>
+        <style>
+          * { box-sizing: border-box; }
+          @page {
+            size: A4 ${printOrientation};
+            margin: 12mm 12mm 15mm 12mm;
+            ${printRowsPerPage === 0 ? `
+            @bottom-right {
+              content: "Trang " counter(page) " / " counter(pages);
+              font-family: "Times New Roman", Times, serif;
+              font-size: 10pt;
+              font-style: italic;
+              color: #333;
+            }` : ''}
+          }
+          html, body {
+            margin: 0;
+            padding: 0;
+            height: auto !important;
+            overflow: visible !important;
+            font-family: "Times New Roman", Times, serif;
+            font-size: 12pt;
+            line-height: 1.45;
+            color: #000;
+            background: #fff;
+          }
+          .doc-header {
+            text-align: center;
+            margin-bottom: 14px;
+          }
+          .doc-header h3 {
+            margin: 0;
+            font-size: 15pt;
+            font-weight: bold;
+            text-transform: uppercase;
+            letter-spacing: 0.3px;
+          }
+          .doc-header .sub-main {
+            margin: 4px 0 2px;
+            font-size: 12.5pt;
+            font-weight: bold;
+          }
+          .doc-header .sub-italic {
+            margin: 0;
+            font-size: 11pt;
+            font-style: italic;
+          }
+          .cont-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            font-size: 10.5pt;
+            font-style: italic;
+            margin-bottom: 8px;
+            padding-bottom: 4px;
+            border-bottom: 1px solid #999;
+          }
+          .schedule-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 11pt;
+            page-break-inside: auto;
+          }
+          .schedule-table thead {
+            display: table-header-group;
+          }
+          .schedule-table tfoot {
+            display: table-footer-group;
+          }
+          .schedule-table tr {
+            page-break-inside: avoid;
+            break-inside: avoid;
+          }
+          .schedule-table th,
+          .schedule-table td {
+            border: 1px solid #000;
+            padding: 5px 6px;
+            vertical-align: middle;
+            line-height: 1.35;
+          }
+          .schedule-table th {
+            background-color: #f3f4f6;
+            text-align: center;
+            font-weight: bold;
+          }
+          .schedule-table td.c { text-align: center; }
+          .schedule-table td.b { font-weight: bold; }
+          .schedule-table td.nowrap { white-space: nowrap; }
+          .signature-block {
+            display: flex;
+            justify-content: space-between;
+            margin-top: 22px;
+            page-break-inside: avoid;
+            break-inside: avoid;
+          }
+          .sig-col {
+            width: 45%;
+            text-align: center;
+          }
+          .sig-date {
+            margin: 0 0 2px;
+            font-style: italic;
+            font-size: 11.5pt;
+          }
+          .sig-title {
+            margin: 0;
+            font-weight: bold;
+            font-size: 12pt;
+          }
+          .sig-space {
+            height: 64px;
+          }
+          .sig-note {
+            margin: 0;
+            font-style: italic;
+            font-size: 11pt;
+          }
+          .page-break {
+            page-break-after: always;
+            break-after: page;
+          }
+          .page-footer {
+            margin-top: 10px;
+            text-align: right;
+            font-size: 10pt;
+            font-style: italic;
+            color: #333;
+          }
+          @media screen {
+            body {
+              background: #e5e7eb;
+              padding: 16px;
+            }
+            .print-flow, .print-page {
+              background: #fff;
+              max-width: ${printOrientation === 'landscape' ? '297mm' : '210mm'};
+              margin: 0 auto 16px;
+              padding: 14mm;
+              box-shadow: 0 2px 10px rgba(0,0,0,0.12);
+            }
+          }
+          @media print {
+            body {
+              -webkit-print-color-adjust: exact;
+              print-color-adjust: exact;
+            }
+          }
+        </style>
+      </head>
+      <body>
+        ${bodyContentHtml}
+        <script>
+          window.onload = function() {
+            setTimeout(function() {
+              window.focus();
+              window.print();
+            }, 250);
+          };
+        </script>
+      </body>
+      </html>`;
+
+    printWindow.document.open();
+    printWindow.document.write(html);
+    printWindow.document.close();
+  };
+
   const columns = [
     {
       title: 'STT',
@@ -1363,7 +1652,7 @@ export default function PhanCong() {
         title="Lịch giảng dạy & Huấn luyện"
         open={isPrintModalOpen}
         onCancel={() => setIsPrintModalOpen(false)}
-        width={850}
+        width={920}
         footer={[
           <Button key="close" onClick={() => setIsPrintModalOpen(false)}>
             Đóng
@@ -1372,14 +1661,89 @@ export default function PhanCong() {
             key="print"
             type="primary"
             icon={<PrinterOutlined />}
-            onClick={() => window.print()}
+            onClick={handlePrintSchedule}
           >
             In ra giấy
           </Button>,
         ]}
       >
-        <div id="print-area" style={{ padding: '16px', fontFamily: '"Times New Roman", serif', fontSize: '13pt', lineHeight: 1.6 }}>
-          <div style={{ textAlign: 'center', marginBottom: 20 }}>
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            marginBottom: 12,
+            padding: '10px 14px',
+            background: '#f8fafc',
+            border: '1px solid #e2e8f0',
+            borderRadius: 8,
+          }}
+        >
+          <Space wrap size="small">
+            <Tag color="blue" style={{ margin: 0 }}>
+              Tổng cộng: {assignmentRows.length} buổi
+            </Tag>
+            {printRowsPerPage > 0 ? (
+              <Tag color="green" style={{ margin: 0 }}>
+                Chia thành {Math.max(1, Math.ceil(assignmentRows.length / printRowsPerPage))} trang ({printRowsPerPage} buổi/trang)
+              </Tag>
+            ) : (
+              <Tag color="cyan" style={{ margin: 0 }}>
+                Tự động phân trang chuẩn A4 (lặp tiêu đề bảng mỗi trang)
+              </Tag>
+            )}
+          </Space>
+          <Space wrap size="middle">
+            <Space size={6}>
+              <Text type="secondary" style={{ fontSize: 13 }}>Khổ giấy:</Text>
+              <Select
+                size="small"
+                style={{ width: 115 }}
+                value={printOrientation}
+                onChange={(v) => setPrintOrientation(v)}
+                options={[
+                  { value: 'portrait', label: 'A4 Dọc' },
+                  { value: 'landscape', label: 'A4 Ngang' },
+                ]}
+              />
+            </Space>
+            <Space size={6}>
+              <Text type="secondary" style={{ fontSize: 13 }}>Phân trang:</Text>
+              <Select
+                size="small"
+                style={{ width: 170 }}
+                value={printRowsPerPage}
+                onChange={(v) => setPrintRowsPerPage(v)}
+                options={[
+                  { value: 0, label: 'Tự động theo khổ A4' },
+                  { value: 12, label: '12 buổi / trang' },
+                  { value: 15, label: '15 buổi / trang' },
+                  { value: 18, label: '18 buổi / trang' },
+                  { value: 20, label: '20 buổi / trang' },
+                  { value: 25, label: '25 buổi / trang' },
+                ]}
+              />
+            </Space>
+          </Space>
+        </div>
+
+        <div
+          id="print-area"
+          style={{
+            padding: '16px',
+            fontFamily: '"Times New Roman", serif',
+            fontSize: '13pt',
+            lineHeight: 1.5,
+            maxHeight: '62vh',
+            overflowY: 'auto',
+            border: '1px solid #e5e7eb',
+            borderRadius: 6,
+            background: '#fff',
+          }}
+        >
+          <div style={{ textAlign: 'center', marginBottom: 16 }}>
             <h3 style={{ textTransform: 'uppercase', margin: 0, fontSize: '14pt', fontWeight: 'bold' }}>
               LỊCH PHÂN CÔNG GIẢNG DẠY
             </h3>
@@ -1392,40 +1756,71 @@ export default function PhanCong() {
             </p>
           </div>
 
-          <table
-            style={{
-              width: '100%',
-              borderCollapse: 'collapse',
-              fontSize: '11pt',
-              marginBottom: 24,
-            }}
-            border={1}
-          >
-            <thead>
-              <tr style={{ background: '#fafafa', textAlign: 'center' }}>
-                <th style={{ padding: '6px', width: 40 }}>STT</th>
-                <th style={{ padding: '6px', width: 100 }}>Ngày học</th>
-                <th style={{ padding: '6px', width: 70 }}>Ca học</th>
-                <th style={{ padding: '6px' }}>Môn học</th>
-                <th style={{ padding: '6px', width: 160 }}>Giảng viên</th>
-                <th style={{ padding: '6px', width: 120 }}>Ghi chú</th>
-              </tr>
-            </thead>
-            <tbody>
-              {assignmentRows.map((r, idx) => (
-                <tr key={idx}>
-                  <td style={{ padding: '6px', textAlign: 'center' }}>{idx + 1}</td>
-                  <td style={{ padding: '6px', textAlign: 'center' }}>{fmtNgay(r.date)}</td>
-                  <td style={{ padding: '6px', textAlign: 'center' }}>{r.shift}</td>
-                  <td style={{ padding: '6px' }}>{r.subjectName}</td>
-                  <td style={{ padding: '6px', fontWeight: 'bold' }}>{r.teacherName || '---'}</td>
-                  <td style={{ padding: '6px' }}>{r.notes || ''}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          {(() => {
+            const perPage = printRowsPerPage > 0 ? printRowsPerPage : assignmentRows.length || 1;
+            const totalPages = Math.max(1, Math.ceil(assignmentRows.length / perPage));
+            return Array.from({ length: totalPages }, (_, pageIdx) => {
+              const start = pageIdx * perPage;
+              const chunk = assignmentRows.slice(start, start + perPage);
+              return (
+                <div key={pageIdx} style={{ marginBottom: pageIdx < totalPages - 1 ? 20 : 0 }}>
+                  {pageIdx > 0 && (
+                    <div
+                      style={{
+                        borderTop: '2px dashed #94a3b8',
+                        margin: '16px 0 12px',
+                        paddingTop: 8,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        fontSize: '10.5pt',
+                        fontStyle: 'italic',
+                        color: '#475569',
+                      }}
+                    >
+                      <span>Ngắt sang trang mới — Trang {pageIdx + 1}/{totalPages}</span>
+                      <span>Lớp: {selectedDecision?.className}</span>
+                    </div>
+                  )}
+                  <table
+                    style={{
+                      width: '100%',
+                      borderCollapse: 'collapse',
+                      fontSize: '11pt',
+                      marginBottom: pageIdx === totalPages - 1 ? 24 : 8,
+                    }}
+                    border={1}
+                  >
+                    <thead>
+                      <tr style={{ background: '#fafafa', textAlign: 'center' }}>
+                        <th style={{ padding: '6px', width: 42 }}>STT</th>
+                        <th style={{ padding: '6px', width: 98 }}>Ngày học</th>
+                        <th style={{ padding: '6px', width: 68 }}>Ca học</th>
+                        <th style={{ padding: '6px' }}>Môn học</th>
+                        <th style={{ padding: '6px', width: 165 }}>Giảng viên</th>
+                        <th style={{ padding: '6px', width: 115 }}>Ghi chú</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {chunk.map((r, i) => (
+                        <tr key={start + i}>
+                          <td style={{ padding: '6px', textAlign: 'center' }}>{start + i + 1}</td>
+                          <td style={{ padding: '6px', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                            {fmtNgay(r.date)}
+                          </td>
+                          <td style={{ padding: '6px', textAlign: 'center', whiteSpace: 'nowrap' }}>{r.shift}</td>
+                          <td style={{ padding: '6px' }}>{r.subjectName}</td>
+                          <td style={{ padding: '6px', fontWeight: 'bold' }}>{r.teacherName || '---'}</td>
+                          <td style={{ padding: '6px' }}>{r.notes || ''}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            });
+          })()}
 
-          <Row justify="space-between" style={{ marginTop: 32 }}>
+          <Row justify="space-between" style={{ marginTop: 28 }}>
             <Col span={10} style={{ textAlign: 'center' }}>
               <p style={{ fontWeight: 'bold', margin: 0 }}>NGƯỜI LẬP BIỂU</p>
               <div style={{ height: 60 }} />
