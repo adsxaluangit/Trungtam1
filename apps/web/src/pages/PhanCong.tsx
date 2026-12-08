@@ -923,9 +923,6 @@ export default function PhanCong() {
     const trainingCourse = escapeHtml(selectedDecision?.trainingCourse || '');
     const decisionNumber = escapeHtml(selectedDecision?.decision_number || '');
     const signedDate = escapeHtml(fmtNgay(selectedDecision?.signed_date));
-    const todayDay = dayjs().format('DD');
-    const todayMonth = dayjs().format('MM');
-    const todayYear = dayjs().format('YYYY');
 
     const tableHeaderHtml = `
       <thead>
@@ -962,12 +959,6 @@ export default function PhanCong() {
           <p class="sig-title">NGƯỜI LẬP BIỂU</p>
           <div class="sig-space"></div>
           <p class="sig-note">(Ký và ghi rõ họ tên)</p>
-        </div>
-        <div class="sig-col">
-          <p class="sig-date">Hải Phòng, ngày ${todayDay} tháng ${todayMonth} năm ${todayYear}</p>
-          <p class="sig-title">PHÒNG ĐÀO TẠO</p>
-          <div class="sig-space"></div>
-          <p class="sig-note">(Ký và đóng dấu)</p>
         </div>
       </div>`;
 
@@ -1820,19 +1811,11 @@ export default function PhanCong() {
             });
           })()}
 
-          <Row justify="space-between" style={{ marginTop: 28 }}>
+          <Row justify="start" style={{ marginTop: 28 }}>
             <Col span={10} style={{ textAlign: 'center' }}>
               <p style={{ fontWeight: 'bold', margin: 0 }}>NGƯỜI LẬP BIỂU</p>
               <div style={{ height: 60 }} />
               <p style={{ fontStyle: 'italic' }}>(Ký và ghi rõ họ tên)</p>
-            </Col>
-            <Col span={10} style={{ textAlign: 'center' }}>
-              <p style={{ fontStyle: 'italic', margin: 0 }}>
-                Hải Phòng, ngày {dayjs().format('DD')} tháng {dayjs().format('MM')} năm {dayjs().format('YYYY')}
-              </p>
-              <p style={{ fontWeight: 'bold', margin: '4px 0' }}>PHÒNG ĐÀO TẠO</p>
-              <div style={{ height: 60 }} />
-              <p style={{ fontStyle: 'italic' }}>(Ký và đóng dấu)</p>
             </Col>
           </Row>
         </div>
